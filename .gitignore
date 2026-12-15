@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets / local config
+.env
+
+# Generated at runtime
+vector_store/
+logs/
+
+# OS / archives
+.DS_Store
+*.tar.gz

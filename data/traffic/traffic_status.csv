@@ -1,0 +1,24 @@
+road_name,state,region,closure_status,closure_type,delay_minutes,affected_region,incident_id,timestamp,direction,alternate_route,notes
+Cliff Drive,NSW,Blue Mountains,closed,fire,999,Katoomba,INC-2024-001,2024-11-14T09:00:00+11:00,both,Great Western Highway westbound,Full closure - fire operations underway. No access without fire authority permit.
+Narrow Neck Road,NSW,Blue Mountains,closed,fire,999,Katoomba,INC-2024-001,2024-11-14T09:00:00+11:00,both,N/A,Closed to all traffic. Emergency vehicles only.
+Sublime Point Road,NSW,Blue Mountains,partial,fire,45,Leura,INC-2024-001,2024-11-14T09:00:00+11:00,westbound,Great Western Highway,Westbound lane closed. Use Great Western Highway for evacuation.
+Windsor Road,NSW,Hawkesbury,closed,flood,999,Windsor,INC-2024-002,2024-07-22T15:00:00+10:00,both,Bells Line of Road,Flooded across carriageway at Old Windsor Road intersection. Do not attempt crossing.
+Rickabys Creek Road,NSW,Hawkesbury,closed,flood,999,Pitt Town,INC-2024-002,2024-07-22T15:00:00+10:00,both,N/A,Inundated. No through traffic possible.
+Pitt Town Road,NSW,Hawkesbury,closed,flood,999,Pitt Town,INC-2024-002,2024-07-22T15:00:00+10:00,both,N/A,Flooded beyond safe crossing depth.
+Pacific Motorway M1 Southbound,NSW,Hunter,closed,accident,999,Hexham,INC-2024-003,2024-09-05T07:00:00+10:00,southbound,Newcastle Link Road via Beresfield,HSEQ incident - multi-vehicle collision and diesel spill. Estimated clearance 4 hours.
+Sheraton Road,NSW,Central West,closed,hazmat,999,Dubbo,INC-2024-004,2024-10-18T11:30:00+11:00,both,Mitchell Highway via bypass,Chlorine gas exclusion zone. No entry without HAZMAT authority clearance.
+Mitchell Highway NB,NSW,Central West,partial,hazmat,60,Dubbo North,INC-2024-004,2024-10-18T11:30:00+11:00,northbound,N/A,Northbound approach to Dubbo reduced to one lane for traffic management.
+Wine Country Drive,NSW,Hunter,closed,fire,999,Pokolbin,INC-2024-007,2024-11-28T14:00:00+11:00,both,Cessnock Road via Branxton,Full closure from Cessnock to Pokolbin. Fire front crossing road.
+Broke Road,NSW,Hunter,partial,fire,120,Singleton,INC-2024-007,2024-11-28T14:00:00+11:00,westbound,Hunter Expressway to Branxton,Eastbound approach from Singleton closed. No access to Broke or Pokolbin from north.
+Wilderness Road,NSW,Hunter,closed,fire,999,Lovedale,INC-2024-007,2024-11-28T14:00:00+11:00,both,N/A,Emergency vehicles only. Fire suppression operations in progress.
+Cormorant Road,NSW,Hunter,closed,hazmat,999,Kooragang,INC-2024-008,2024-08-11T10:00:00+10:00,both,N/A,Explosion site exclusion zone. No access.
+Kooragang Road,NSW,Hunter,closed,hazmat,999,Kooragang,INC-2024-008,2024-08-11T10:00:00+10:00,both,N/A,All access to Kooragang Island suspended.
+Darling Street,NSW,Central West,closed,flood,999,Dubbo CBD,INC-2024-009,2024-03-14T08:00:00+11:00,both,Cobra Street,Inundated south of Macquarie Street. Do not attempt.
+Bourke Street,NSW,Central West,partial,flood,90,Dubbo,INC-2024-009,2024-03-14T08:00:00+11:00,southbound,Erskine Street,Southbound carriageway affected by flood water. Reduced to single lane.
+Hunter Street,NSW,Hunter,closed,structural,999,Newcastle CBD,INC-2024-013,2024-04-22T11:00:00+10:00,both,King Street or Auckland Street,Building collapse exclusion zone. Entire block closed.
+Bolton Street,NSW,Hunter,partial,structural,30,Newcastle,INC-2024-013,2024-04-22T11:00:00+10:00,southbound,Watt Street,Partial closure. One lane southbound only at exclusion zone perimeter.
+Sydenham Road,NSW,Sydney Inner West,partial,flood,45,Sydenham,INC-2024-006,2024-12-03T20:00:00+11:00,both,Canal Road,Localised flooding due to stormwater overflow.
+Olympic Highway,NSW,Riverina,partial,fire,60,Uranquinty,INC-2024-011,2024-01-15T15:00:00+11:00,northbound,Sturt Highway,Northbound reduced. Fire suppression vehicles operating on shoulder.
+New England Highway,NSW,New England,open,cleared,0,Armidale,INC-2024-010,2024-06-17T23:30:00+10:00,both,N/A,Highway now reopened. Collision scene cleared. Slippery conditions in foggy areas.
+Great Western Highway,NSW,Blue Mountains,open,clear,15,Katoomba,INC-2024-001,2024-11-14T09:00:00+11:00,westbound,N/A,Designated evacuation route. Elevated traffic volume. Allow extra travel time.
+Bells Line of Road,NSW,Hawkesbury,open,clear,30,Richmond,INC-2024-002,2024-07-22T15:00:00+10:00,both,N/A,Alternative to Windsor Road. Elevated traffic. Suitable for standard vehicles only.
