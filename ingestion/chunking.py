@@ -65,7 +65,20 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
     total_input = len(documents)
 
     for doc_idx, doc in enumerate(documents):
-        chunks = splitter.split_documents([doc])
+        if doc.metadata.get("source_type") == "operational_summary":
+            # Roll-ups are only useful whole: splitting one would bring back
+            # the partial-list problem they exist to solve.
+            chunks = [Document(page_content=doc.page_content, metadata=dict(doc.metadata))]
+        else:
+            chunks = splitter.split_documents([doc])
+
+        # Continuation chunks lose the document's header (title, ID,
+        # location). Repeat it so a chunk holding e.g. only the
+        # "Evacuation Zones:" line still says which incident it belongs to.
+        header = _context_header(doc)
+        for chunk_idx, chunk in enumerate(chunks):
+            if chunk_idx > 0 and header:
+                chunk.page_content = f"{header}\n{chunk.page_content}"
 
         # Enrich each chunk with index and parent reference
         for chunk_idx, chunk in enumerate(chunks):
@@ -80,3 +93,16 @@ def chunk_documents(documents: list[Document]) -> list[Document]:
     )
 
     return chunked_documents
+
+
+def _context_header(doc: Document) -> str:
+    """One-line header identifying the parent document of a chunk."""
+    lines = doc.page_content.splitlines()
+    title = lines[0].strip() if lines else ""
+    meta = doc.metadata
+    details = " | ".join(
+        str(meta[k]) for k in ("incident_id", "location", "timestamp") if meta.get(k)
+    )
+    if not title and not details:
+        return ""
+    return f"[Continued] {title} ({details})"

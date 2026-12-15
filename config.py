@@ -84,7 +84,11 @@ FAISS_INDEX_PATH: str = str(VECTOR_STORE_DIR / "faiss_index")
 # ──────────────────────────────────────────────────────────
 
 TOP_K_RESULTS: int = int(os.getenv("TOP_K_RESULTS", "5"))
+# Minimum relevance (0-1, cosine-based) for a chunk to be used as context.
+# Off-topic queries score ~0.1-0.2 on this corpus; on-topic ones 0.5+.
 SIMILARITY_THRESHOLD: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.3"))
+# Maximal marginal relevance trade-off: 1.0 = pure similarity, 0.0 = max diversity.
+MMR_LAMBDA: float = float(os.getenv("MMR_LAMBDA", "0.5"))
 
 # ──────────────────────────────────────────────────────────
 # LLM CONFIGURATION
@@ -95,9 +99,14 @@ SIMILARITY_THRESHOLD: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.3"))
 # Research note: Qwen3 series (2025) shows improved reasoning on
 # multi-step operational queries relevant to incident command workflows.
 
-LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "ollama")  # "ollama" or "huggingface"
+LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "ollama")  # "ollama", "lmstudio" or "huggingface"
 OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct")
+
+# LM Studio (OpenAI-compatible local server — Developer tab → Start Server)
+LMSTUDIO_BASE_URL: str = os.getenv("LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+LMSTUDIO_MODEL: str = os.getenv("LMSTUDIO_MODEL", "qwen/qwen3-4b-thinking-2507")
+LMSTUDIO_API_KEY: str = os.getenv("LMSTUDIO_API_KEY", "lm-studio")  # LM Studio ignores the value
 
 # HuggingFace fallback
 HF_MODEL_ID: str = os.getenv("HF_MODEL_ID", "Qwen/Qwen2.5-7B-Instruct")
@@ -107,6 +116,8 @@ HF_LOAD_IN_4BIT: bool = os.getenv("HF_LOAD_IN_4BIT", "true").lower() == "true"
 # Generation parameters
 LLM_TEMPERATURE: float = float(os.getenv("LLM_TEMPERATURE", "0.1"))
 LLM_MAX_TOKENS: int = int(os.getenv("LLM_MAX_TOKENS", "1024"))
+# Upper bound for one generation (local thinking models can take many minutes)
+LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "1800"))
 
 # ──────────────────────────────────────────────────────────
 # STREAMLIT UI CONFIGURATION

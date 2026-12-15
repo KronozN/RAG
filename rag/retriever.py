@@ -23,11 +23,17 @@ Research Note:
 """
 
 from langchain_core.documents import Document
-from langchain_core.retrievers import BaseRetriever
 from langchain_chroma import Chroma
 from langchain_community.vectorstores import FAISS
 
-from config import TOP_K_RESULTS, VECTOR_STORE_TYPE, LOG_FILE, LOG_LEVEL
+from config import (
+    TOP_K_RESULTS,
+    SIMILARITY_THRESHOLD,
+    MMR_LAMBDA,
+    VECTOR_STORE_TYPE,
+    LOG_FILE,
+    LOG_LEVEL,
+)
 from utils.logging import get_logger
 
 logger = get_logger(__name__, log_file=LOG_FILE, level=LOG_LEVEL)
@@ -128,25 +134,61 @@ def _retrieve_chroma(
     elif len(where_clauses) > 1:
         where = {"$and": where_clauses}
 
-    try:
-        if where:
-            results = vector_store.similarity_search(query, k=top_k, filter=where)
-        else:
-            results = vector_store.similarity_search(query, k=top_k)
+    search_kwargs = {"filter": where} if where else {}
+    results = _relevant_diverse_search(vector_store, query, top_k, search_kwargs)
+    logger.info(f"ChromaDB returned {len(results)} documents.")
+    return results
 
-        logger.info(f"ChromaDB returned {len(results)} documents.")
-        return results
 
-    except Exception as e:
-        logger.error(f"ChromaDB retrieval error: {e}")
-        # Fallback: unfiltered search
-        logger.warning("Falling back to unfiltered search.")
-        try:
-            return vector_store.similarity_search(query, k=top_k)
-        except Exception as fallback_err:
-            logger.error(f"Fallback retrieval also failed: {fallback_err}")
-            return []
+def _doc_key(doc: Document) -> tuple:
+    return (doc.page_content, doc.metadata.get("incident_id"), doc.metadata.get("chunk_index"))
 
+
+def _relevant_diverse_search(
+    vector_store: Chroma | FAISS,
+    query: str,
+    top_k: int,
+    search_kwargs: dict,
+) -> list[Document]:
+    """
+    Two-step search shared by both backends:
+
+    1. Relevance gate: score a candidate pool and drop chunks below
+       SIMILARITY_THRESHOLD, so off-topic queries retrieve nothing instead of
+       the least-bad matches (which the LLM would then try to answer from).
+    2. Diversity: pick the final top_k with maximal marginal relevance, so
+       one verbose source type (e.g. incident reports) cannot crowd out short
+       but relevant ones (e.g. traffic closures).
+    """
+    fetch_k = max(top_k * 4, 20)
+
+    scored = vector_store.similarity_search_with_relevance_scores(
+        query, k=fetch_k, **search_kwargs
+    )
+    ranked = [d for d, score in scored if score >= SIMILARITY_THRESHOLD]
+    relevant = {_doc_key(d) for d in ranked}
+    if not relevant:
+        best = max((score for _, score in scored), default=0.0)
+        logger.info(
+            f"No chunk reached the relevance threshold {SIMILARITY_THRESHOLD} "
+            f"(best score {best:.3f})."
+        )
+        return []
+
+    diverse = vector_store.max_marginal_relevance_search(
+        query, k=top_k, fetch_k=fetch_k, lambda_mult=MMR_LAMBDA, **search_kwargs
+    )
+    picked = [d for d in diverse if _doc_key(d) in relevant]
+    # MMR can choose chunks that fall below the threshold; replace them with
+    # the next most relevant chunks so the caller still gets top_k when possible.
+    seen = {_doc_key(d) for d in picked}
+    for d in ranked:
+        if len(picked) >= top_k:
+            break
+        if _doc_key(d) not in seen:
+            picked.append(d)
+            seen.add(_doc_key(d))
+    return picked
 
 
 def _matching_metadata_values(vector_store: Chroma, field: str, needle: str) -> list[str]:
@@ -167,43 +209,26 @@ def _retrieve_faiss(
     """
     FAISS retrieval with post-retrieval metadata filtering.
 
-    FAISS does not support native metadata filtering. We retrieve a
-    larger candidate set (top_k * 4) and filter post-hoc by metadata.
+    FAISS has no native metadata index; LangChain applies the filter
+    callable to an oversampled candidate set. Like the Chroma path, a filter
+    that matches nothing returns no documents rather than unfiltered ones.
     """
-    candidate_k = top_k * 4  # Oversample to compensate for filter reduction
-
-    try:
-        candidates = vector_store.similarity_search(query, k=candidate_k)
-    except Exception as e:
-        logger.error(f"FAISS retrieval error: {e}")
-        return []
-
-    # Apply metadata filters
-    filtered = []
-    for doc in candidates:
-        meta = doc.metadata
-
-        if location and location.lower() not in meta.get("location", "").lower():
-            continue
-        if agency and agency.lower() not in meta.get("agency", "").lower():
-            continue
-        if severity and meta.get("severity", "").lower() != severity.lower():
-            continue
+    def matches(meta: dict) -> bool:
+        if location and location.lower() not in str(meta.get("location", "")).lower():
+            return False
+        if agency and agency.lower() not in str(meta.get("agency", "")).lower():
+            return False
+        if severity and str(meta.get("severity", "")).lower() != severity.lower():
+            return False
         if source_type and meta.get("source_type", "") != source_type:
-            continue
+            return False
+        return True
 
-        filtered.append(doc)
-
-        if len(filtered) >= top_k:
-            break
-
-    # If filters eliminated all results, return unfiltered top-K
-    if not filtered:
-        logger.warning("Metadata filters returned 0 results. Returning unfiltered top-K.")
-        filtered = candidates[:top_k]
-
-    logger.info(f"FAISS returned {len(filtered)} documents after filtering.")
-    return filtered
+    has_filter = any((location, agency, severity, source_type))
+    search_kwargs = {"filter": matches} if has_filter else {}
+    results = _relevant_diverse_search(vector_store, query, top_k, search_kwargs)
+    logger.info(f"FAISS returned {len(results)} documents.")
+    return results
 
 
 def format_retrieved_context(documents: list[Document]) -> tuple[str, list[str]]:
@@ -229,6 +254,10 @@ def format_retrieved_context(documents: list[Document]) -> tuple[str, list[str]]
         timestamp = meta.get("timestamp", "Unknown Time")
 
         source_label = f"[{idx}] {source_type} | {source_id} | {location} | {timestamp}"
+        if int(meta.get("total_chunks", 1) or 1) > 1:
+            # Long documents are split; say which part so two chunks of the
+            # same document do not look like duplicate citations.
+            source_label += f" | part {int(meta.get('chunk_index', 0)) + 1}/{meta['total_chunks']}"
         citations.append(source_label)
 
         context_parts.append(

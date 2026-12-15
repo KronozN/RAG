@@ -42,6 +42,7 @@ CRITICAL OPERATING RULES:
 5. Highlight any safety-critical hazards, road closures, or evacuation zones prominently.
 6. If there are contradictions between sources, note the discrepancy explicitly.
 7. Do not speculate or predict beyond what the documents support.
+8. Sources marked OPERATIONAL SUMMARY list every incident in the dataset; use them for questions about all or currently active items, and the individual reports for detail.
 
 RETRIEVED OPERATIONAL DOCUMENTS:
 {context}
@@ -89,6 +90,7 @@ CRITICAL OPERATING RULES:
 3. Categorise risks by: IMMEDIATE (next 1 hour), SHORT-TERM (next 6 hours), DEVELOPING (next 24 hours).
 4. Consider cascading effects — how one hazard may worsen another.
 5. Clearly state confidence level for each risk based on available evidence.
+6. Sources marked OPERATIONAL SUMMARY list every incident in the dataset; use them for questions about all or currently active items, and the individual reports for detail.
 
 RETRIEVED OPERATIONAL DOCUMENTS:
 {context}
@@ -134,6 +136,7 @@ CRITICAL OPERATING RULES:
 2. Cite source document numbers for all deployment data.
 3. Organise by agency. If an agency appears in multiple sources, consolidate the information.
 4. Flag any resource shortfalls, fatigue concerns, or resupply requests mentioned in the documents.
+5. Sources marked OPERATIONAL SUMMARY list every incident in the dataset; use them for questions about all or currently active items, and the individual reports for detail.
 
 RETRIEVED OPERATIONAL DOCUMENTS:
 {context}
