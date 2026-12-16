@@ -74,7 +74,8 @@ def load_incidents(file_path: Path) -> list[Document]:
                 f"INCIDENT REPORT: {record.get('title', 'Unknown Incident')}\n"
                 f"Incident ID: {record.get('incident_id', 'N/A')}\n"
                 f"Time: {record.get('timestamp', 'Unknown')}\n"
-                f"Location: {record.get('suburb', 'Unknown')}, {record.get('state', 'NSW')}\n"
+                f"Location: {record.get('suburb', 'Unknown')}, {record.get('region', 'Unknown')}, "
+                f"{record.get('state', 'NSW')}\n"
                 f"Severity: {record.get('severity', 'Unknown').upper()}\n"
                 f"Lead Agency: {record.get('agency', 'Unknown')}\n"
                 f"Incident Commander: {record.get('incident_commander', 'Not specified')}\n"
@@ -88,7 +89,9 @@ def load_incidents(file_path: Path) -> list[Document]:
             metadata = {
                 "incident_id": record.get("incident_id", "N/A"),
                 "source_type": "incident_report",
-                "location": record.get("suburb", "Unknown"),
+                # Region first, like traffic records ("Hunter - Cessnock"), so a
+                # region filter such as "Hunter" also reaches the incident itself.
+                "location": _join_location(record.get("region"), record.get("suburb")),
                 "state": record.get("state", "NSW"),
                 "agency": record.get("agency", "Unknown"),
                 "severity": record.get("severity", "unknown"),
@@ -235,6 +238,20 @@ def load_responder_logs(file_path: Path) -> list[Document]:
 # CSV LOADER
 # ──────────────────────────────────────────────────────────
 
+def _delay_text(row: dict[str, str]) -> str:
+    """
+    Readable delay. A blank delay on a closed road means there is no estimate
+    (the data used to carry a 999 placeholder, which the model read as a real
+    999-minute delay).
+    """
+    delay = (row.get("delay_minutes") or "").strip()
+    if delay:
+        return f"{delay} minutes"
+    if (row.get("closure_status") or "").strip().lower() == "closed":
+        return "No estimate (road closed)"
+    return "Not reported"
+
+
 def load_traffic_status(file_path: Path) -> list[Document]:
     """
     Load traffic status CSV records into LangChain Documents.
@@ -259,7 +276,7 @@ def load_traffic_status(file_path: Path) -> list[Document]:
                     f"Region: {row.get('region', 'Unknown')}\n"
                     f"Closure Status: {row.get('closure_status', 'unknown').upper()}\n"
                     f"Closure Type: {row.get('closure_type', 'N/A')}\n"
-                    f"Delay (minutes): {row.get('delay_minutes', '0')}\n"
+                    f"Delay: {_delay_text(row)}\n"
                     f"Affected Region: {row.get('affected_region', 'Unknown')}\n"
                     f"Direction Affected: {row.get('direction', 'both')}\n"
                     f"Alternate Route: {row.get('alternate_route', 'None specified')}\n"

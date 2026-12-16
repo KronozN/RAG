@@ -22,6 +22,8 @@ Research Note:
         - Geospatial proximity filtering via PostGIS or GeoJSON bounding box
 """
 
+import re
+
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_community.vectorstores import FAISS
@@ -40,6 +42,19 @@ logger = get_logger(__name__, log_file=LOG_FILE, level=LOG_LEVEL)
 
 # Type alias for supported vector stores
 VectorStore = Chroma | FAISS
+
+INCIDENT_ID_PATTERN = re.compile(r"\bINC-\d{4}-\d{3}\b", re.IGNORECASE)
+
+
+def extract_incident_ids(query: str) -> list[str]:
+    """
+    Incident IDs named in the query, e.g. "INC-2024-008".
+
+    Dense embeddings do not match identifiers reliably (a bare ID query
+    retrieved five chunks of other incidents), so a named ID is applied as
+    an exact metadata filter instead.
+    """
+    return sorted({m.upper() for m in INCIDENT_ID_PATTERN.findall(query)})
 
 
 def retrieve(
@@ -79,18 +94,20 @@ def retrieve(
         ...     agency="NSW SES"
         ... )
     """
+    incident_ids = extract_incident_ids(query)
     logger.info(
         f"Retrieving docs | query='{query[:60]}...' | "
-        f"location={location} | agency={agency} | severity={severity} | top_k={top_k}"
+        f"location={location} | agency={agency} | severity={severity} | "
+        f"incident_ids={incident_ids} | top_k={top_k}"
     )
 
     if VECTOR_STORE_TYPE == "chroma":
         return _retrieve_chroma(
-            query, vector_store, top_k, location, agency, severity, source_type
+            query, vector_store, top_k, location, agency, severity, source_type, incident_ids
         )
     else:
         return _retrieve_faiss(
-            query, vector_store, top_k, location, agency, severity, source_type
+            query, vector_store, top_k, location, agency, severity, source_type, incident_ids
         )
 
 
@@ -102,6 +119,7 @@ def _retrieve_chroma(
     agency: str | None,
     severity: str | None,
     source_type: str | None,
+    incident_ids: list[str] | None = None,
 ) -> list[Document]:
     """
     ChromaDB-native metadata-filtered similarity search.
@@ -127,6 +145,8 @@ def _retrieve_chroma(
         where_clauses.append({"severity": {"$eq": severity.lower()}})
     if source_type:
         where_clauses.append({"source_type": {"$eq": source_type}})
+    if incident_ids:
+        where_clauses.append({"incident_id": {"$in": incident_ids}})
 
     where: dict | None = None
     if len(where_clauses) == 1:
@@ -135,7 +155,9 @@ def _retrieve_chroma(
         where = {"$and": where_clauses}
 
     search_kwargs = {"filter": where} if where else {}
-    results = _relevant_diverse_search(vector_store, query, top_k, search_kwargs)
+    results = _relevant_diverse_search(
+        vector_store, query, top_k, search_kwargs, gate=not incident_ids
+    )
     logger.info(f"ChromaDB returned {len(results)} documents.")
     return results
 
@@ -149,6 +171,7 @@ def _relevant_diverse_search(
     query: str,
     top_k: int,
     search_kwargs: dict,
+    gate: bool = True,
 ) -> list[Document]:
     """
     Two-step search shared by both backends:
@@ -159,18 +182,22 @@ def _relevant_diverse_search(
     2. Diversity: pick the final top_k with maximal marginal relevance, so
        one verbose source type (e.g. incident reports) cannot crowd out short
        but relevant ones (e.g. traffic closures).
+
+    gate=False skips step 1: used when the query names an incident ID, which
+    is itself the relevance signal (the filter already scopes the search).
     """
     fetch_k = max(top_k * 4, 20)
 
     scored = vector_store.similarity_search_with_relevance_scores(
         query, k=fetch_k, **search_kwargs
     )
-    ranked = [d for d, score in scored if score >= SIMILARITY_THRESHOLD]
+    threshold = SIMILARITY_THRESHOLD if gate else float("-inf")
+    ranked = [d for d, score in scored if score >= threshold]
     relevant = {_doc_key(d) for d in ranked}
     if not relevant:
         best = max((score for _, score in scored), default=0.0)
         logger.info(
-            f"No chunk reached the relevance threshold {SIMILARITY_THRESHOLD} "
+            f"No chunk reached the relevance threshold {threshold} "
             f"(best score {best:.3f})."
         )
         return []
@@ -205,6 +232,7 @@ def _retrieve_faiss(
     agency: str | None,
     severity: str | None,
     source_type: str | None,
+    incident_ids: list[str] | None = None,
 ) -> list[Document]:
     """
     FAISS retrieval with post-retrieval metadata filtering.
@@ -222,11 +250,15 @@ def _retrieve_faiss(
             return False
         if source_type and meta.get("source_type", "") != source_type:
             return False
+        if incident_ids and meta.get("incident_id") not in incident_ids:
+            return False
         return True
 
-    has_filter = any((location, agency, severity, source_type))
+    has_filter = any((location, agency, severity, source_type, incident_ids))
     search_kwargs = {"filter": matches} if has_filter else {}
-    results = _relevant_diverse_search(vector_store, query, top_k, search_kwargs)
+    results = _relevant_diverse_search(
+        vector_store, query, top_k, search_kwargs, gate=not incident_ids
+    )
     logger.info(f"FAISS returned {len(results)} documents.")
     return results
 

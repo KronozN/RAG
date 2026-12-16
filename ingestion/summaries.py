@@ -22,6 +22,7 @@ Why this exists:
 
 import csv
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +101,41 @@ def evacuation_summary(incidents: list[dict[str, Any]]) -> Document:
     )
 
 
-def road_closure_summary(traffic: list[dict[str, str]]) -> Document:
+def _road_key(text: str) -> str:
+    """First three words of a road name, without notes in brackets."""
+    words = re.sub(r"\(.*?\)", "", text).lower().split()
+    return " ".join(words[:3])
+
+
+def _closures_missing_from_traffic(
+    incidents: list[dict[str, Any]], traffic: list[dict[str, str]]
+) -> list[str]:
+    """
+    Closures an active incident reports that the traffic feed does not carry.
+
+    The two sources are maintained separately and drift apart (e.g. Tomago
+    Road appears only in INC-2024-003). Without this, the roll-up, built
+    from the traffic feed alone, silently omits those roads. A closure counts
+    as covered when a traffic row for the same incident names the same road
+    (compared on its first three words, so "Pacific Motorway M1 SB" matches
+    "Pacific Motorway M1 Southbound").
+    """
+    lines: list[str] = []
+    for inc in incidents:
+        if str(inc.get("operational_status", "")).lower() == "resolved":
+            continue
+        incident_id = inc.get("incident_id")
+        covered = {_road_key(r.get("road_name", "")) for r in traffic
+                   if r.get("incident_id") == incident_id}
+        for closure in inc.get("road_closures") or []:
+            if _road_key(closure) not in covered:
+                lines.append(f"- {closure}, incident {incident_id} ({inc.get('suburb', 'Unknown')})")
+    return lines
+
+
+def road_closure_summary(
+    traffic: list[dict[str, str]], incidents: list[dict[str, Any]] | None = None
+) -> Document:
     lines: list[str] = []
     for status in ("closed", "partial"):
         rows = [r for r in traffic if r.get("closure_status", "").lower() == status]
@@ -114,13 +149,18 @@ def road_closure_summary(traffic: list[dict[str, str]]) -> Document:
                 f"{r.get('closure_type')}, incident {r.get('incident_id')}"
                 + (f"; alternate: {alt}" if alt and alt != "N/A" else "")
             )
+    missing = _closures_missing_from_traffic(incidents or [], traffic)
+    if missing:
+        lines.append("Closures reported in incident records but not in the traffic feed:")
+        lines.extend(missing)
     reopened = [r.get("road_name", "") for r in traffic if r.get("closure_status", "").lower() == "open"]
     lines.append(f"Roads reopened: {', '.join(reopened) or 'none'}")
     return _summary(
         "ROAD CLOSURES AFFECTING RESPONDERS ACROSS ALL INCIDENTS",
         "road_closures",
         lines,
-        [r.get("timestamp", "") for r in traffic],
+        [r.get("timestamp", "") for r in traffic]
+        + [i.get("timestamp", "") for i in incidents or []],
     )
 
 
@@ -162,8 +202,8 @@ def build_operational_summaries() -> list[Document]:
     summaries: list[Document] = []
     if incidents:
         summaries += [evacuation_summary(incidents), incident_status_summary(incidents)]
-    if traffic:
-        summaries.append(road_closure_summary(traffic))
+    if traffic or incidents:
+        summaries.append(road_closure_summary(traffic, incidents))
     if logs:
         summaries.append(deployment_summary(logs))
     return summaries

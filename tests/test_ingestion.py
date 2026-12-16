@@ -124,3 +124,31 @@ def test_index_reloads_when_unchanged_and_rebuilds_when_data_changes(
     # Changed data: fingerprint differs, index is rebuilt to match
     store = emb.build_vector_store(chunks[:7], embedding_model)
     assert store._collection.count() == 7
+
+
+def test_incident_location_carries_region_and_suburb(documents):
+    """Region filters ("Hunter") must reach incident reports, not only traffic and logs."""
+    locations = {d.metadata["incident_id"]: d.metadata["location"] for d in documents
+                 if d.metadata["source_type"] == "incident_report"}
+    assert locations["INC-2024-007"] == "Hunter - Cessnock"
+    assert locations["INC-2024-001"] == "Blue Mountains - Katoomba"
+    assert all(" - " in loc or loc == "Sydney Coastline" for loc in locations.values())
+
+
+def test_traffic_delay_has_no_placeholder_values(documents):
+    traffic = [d for d in documents if d.metadata["source_type"] == "traffic_status"]
+    assert not any("999" in d.page_content for d in traffic)
+    cliff = next(d for d in traffic if d.metadata["road_name"] == "Cliff Drive")
+    assert "Delay: No estimate (road closed)" in cliff.page_content
+
+
+def test_road_closure_summary_adds_closures_missing_from_traffic_feed(documents):
+    text = _summary(documents, "road_closures")
+    missing = text.split("Closures reported in incident records but not in the traffic feed:")[1]
+    missing = missing.split("Roads reopened:")[0]
+    for road in ("Tomago Road", "Summit Walk", "Marrickville Road", "Station Street Newtown",
+                 "Maitland Road", "Mitchell Highway at Dubbo approach"):
+        assert road in missing
+    # Already in the traffic feed (name differs only in wording) or resolved: not repeated
+    for road in ("Pacific Motorway M1 SB", "Mitchell Highway NB", "Coastal esplanade", "Cliff Drive"):
+        assert road not in missing

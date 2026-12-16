@@ -25,6 +25,10 @@ def test_example_queries_retrieve_full_context(vector_store, query):
 @pytest.mark.parametrize("query", [
     "cat is running behind the mouse with a knife",
     "recipe for chocolate cake",
+    # Scored 0.30-0.41: passed the old 0.3 threshold
+    "What is the capital of France?",
+    "How tall is Mount Everest?",
+    "Explain quantum computing",
 ])
 def test_off_topic_queries_retrieve_nothing(vector_store, query):
     assert retrieve(query, vector_store) == []
@@ -97,3 +101,32 @@ def test_format_context_numbers_sources(vector_store):
     assert len(citations) == 3
     for i in (1, 2, 3):
         assert f"--- Source {i}:" in context
+
+
+def test_region_filter_reaches_incident_reports(vector_store):
+    docs = retrieve("Provide agency deployment status in the Hunter Valley.", vector_store,
+                    location="Hunter", top_k=10)
+    incidents = {d.metadata["incident_id"] for d in docs
+                 if d.metadata["source_type"] == "incident_report"}
+    assert incidents & {"INC-2024-003", "INC-2024-007", "INC-2024-008", "INC-2024-013"}
+
+
+@pytest.mark.parametrize("query", ["INC-2024-008", "What roads are closed for inc-2024-008?"])
+def test_incident_id_in_query_is_matched_exactly(vector_store, query):
+    docs = retrieve(query, vector_store, top_k=5)
+    assert docs
+    assert {d.metadata["incident_id"] for d in docs} == {"INC-2024-008"}
+    assert "incident_report" in {d.metadata["source_type"] for d in docs}
+
+
+def test_unknown_incident_id_returns_nothing(vector_store):
+    assert retrieve("INC-2024-099", vector_store) == []
+
+
+def test_specific_place_question_stays_on_topic(vector_store):
+    """At MMR lambda 0.5 a Kosciuszko log displaced the Dubbo incident report."""
+    docs = retrieve("What is happening at Dubbo?", vector_store, top_k=5)
+    assert all("dubbo" in d.page_content.lower() for d in docs)
+    assert ("incident_report", "INC-2024-004") in {
+        (d.metadata["source_type"], d.metadata["incident_id"]) for d in docs
+    }

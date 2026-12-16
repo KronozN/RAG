@@ -84,11 +84,19 @@ FAISS_INDEX_PATH: str = str(VECTOR_STORE_DIR / "faiss_index")
 # ──────────────────────────────────────────────────────────
 
 TOP_K_RESULTS: int = int(os.getenv("TOP_K_RESULTS", "5"))
-# Minimum relevance (0-1, cosine-based) for a chunk to be used as context.
-# Off-topic queries score ~0.1-0.2 on this corpus; on-topic ones 0.5+.
-SIMILARITY_THRESHOLD: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.3"))
+# Minimum relevance for a chunk to be used as context. This is LangChain's
+# relevance score for Chroma's L2 distance, 1 - d/sqrt(2), not cosine
+# similarity: 0.42 corresponds to a cosine of about 0.6.
+# Calibrated on this corpus with bge-small-en-v1.5: 20 in-scope questions
+# scored 0.46-0.75, 16 off-topic ones 0.14-0.46 (only "What time is it?"
+# reached 0.456). Questions about places outside the dataset ("incident in
+# Melbourne") score like in-scope ones and are left to the prompt's
+# "Insufficient data" rule. Re-calibrate when the data or embedding model changes.
+SIMILARITY_THRESHOLD: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.42"))
 # Maximal marginal relevance trade-off: 1.0 = pure similarity, 0.0 = max diversity.
-MMR_LAMBDA: float = float(os.getenv("MMR_LAMBDA", "0.5"))
+# At 0.5 diversity pulled in unrelated chunks (a Kosciuszko log for a Dubbo
+# question, displacing the Dubbo incident report); 0.7 keeps answers on topic.
+MMR_LAMBDA: float = float(os.getenv("MMR_LAMBDA", "0.7"))
 
 # ──────────────────────────────────────────────────────────
 # LLM CONFIGURATION

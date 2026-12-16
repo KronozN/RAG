@@ -99,3 +99,10 @@ def test_chain_survives_llm_failure(vector_store):
     result = run_rag_chain("road closures", vector_store, FakeLLM(fail=True))
     assert result["answer"].startswith("[LLM Generation Error]")
     assert result["retrieved_docs"]  # context still shown for manual review
+
+
+def test_chain_unknown_incident_id_says_so(vector_store):
+    llm = FakeLLM()
+    result = run_rag_chain("What is the status of INC-2024-099?", vector_store, llm)
+    assert "No documents found for incident INC-2024-099" in result["answer"]
+    assert not llm.prompts

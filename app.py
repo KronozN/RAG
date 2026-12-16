@@ -308,9 +308,8 @@ def get_filter_options() -> dict[str, list[str]]:
     places: set[str] = set()
     for d in docs:
         meta = d.metadata
-        if meta.get("source_type") == "incident_report":
-            places.add(meta.get("location", ""))
-        elif meta.get("source_type") == "traffic_status":
+        if meta.get("source_type") in ("incident_report", "traffic_status"):
+            # "Hunter - Cessnock" offers both the region and the town
             places.update(meta.get("location", "").split(" - "))
     return {
         "agencies": agencies,

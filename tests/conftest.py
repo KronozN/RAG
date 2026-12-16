@@ -4,6 +4,7 @@ the vector index is built in a temporary directory so the app's own index
 under vector_store/ is never touched.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+# Test the shipped, calibrated retrieval settings rather than whatever a local
+# .env sets (load_dotenv never overrides variables that are already set).
+os.environ["SIMILARITY_THRESHOLD"] = "0.42"
+os.environ["MMR_LAMBDA"] = "0.7"
 
 
 class FakeLLM:

@@ -35,7 +35,7 @@ from langchain_core.documents import Document
 from langchain_core.language_models import BaseLLM
 from langchain_core.prompts import PromptTemplate
 
-from rag.retriever import retrieve, format_retrieved_context
+from rag.retriever import retrieve, format_retrieved_context, extract_incident_ids
 from rag.prompts import get_prompt
 from models.llm import strip_reasoning, stream_events
 from config import TOP_K_RESULTS, LOG_FILE, LOG_LEVEL
@@ -100,7 +100,15 @@ def run_rag_chain(
             for name, value in (("location", location), ("agency", agency), ("severity", severity))
             if value
         ]
-        if active:
+        incident_ids = extract_incident_ids(query)
+        if incident_ids:
+            message = (
+                f"No documents found for incident {', '.join(incident_ids)}"
+                + (" with the selected filters (" + ", ".join(active) + ")" if active else "")
+                + ". Check the incident ID"
+                + (" or remove a filter." if active else ".")
+            )
+        elif active:
             message = (
                 "No documents match the selected filters ("
                 + ", ".join(active)
