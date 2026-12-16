@@ -26,6 +26,7 @@ Research Note:
         - Export briefing to PDF/Word for incident log
 """
 
+import html
 import time
 import streamlit as st
 
@@ -46,13 +47,43 @@ from pathlib import Path
 # Ensure project root is on path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from config import APP_TITLE, APP_SUBTITLE, TOP_K_RESULTS, LOG_FILE, LOG_LEVEL
+from config import (
+    APP_TITLE,
+    APP_SUBTITLE,
+    TOP_K_RESULTS,
+    MAX_QUERY_LENGTH,
+    LLM_PROVIDER,
+    OLLAMA_MODEL,
+    LMSTUDIO_MODEL,
+    HF_MODEL_ID,
+    EMBEDDING_MODEL,
+    VECTOR_STORE_TYPE,
+    LOG_FILE,
+    LOG_LEVEL,
+)
 from utils.logging import get_logger
 from ingestion.loader import load_all_documents
 from ingestion.chunking import chunk_documents
 from ingestion.embeddings import get_embedding_model, build_vector_store
-from models.llm import load_model
+from models.llm import load_model, strip_reasoning
 from rag.chains import run_rag_chain
+
+LLM_DISPLAY = {
+    "ollama": f"Ollama · {OLLAMA_MODEL}",
+    "lmstudio": f"LM Studio · {LMSTUDIO_MODEL}",
+    "huggingface": f"HuggingFace · {HF_MODEL_ID}",
+}.get(LLM_PROVIDER, LLM_PROVIDER)
+
+EXAMPLE_QUERIES = [
+    "What operational risks exist near Dubbo?",
+    "Summarise flood response activity in NSW.",
+    "List closed roads affecting responders.",
+    "Provide agency deployment status in the Hunter Valley.",
+    "What evacuation zones are currently active?",
+    "Identify emerging hazards based on current weather conditions.",
+    "Which responder units are reporting equipment or resource shortfalls?",
+    "What chemical hazards are present in active incidents?",
+]
 
 logger = get_logger(__name__, log_file=LOG_FILE, level=LOG_LEVEL)
 
@@ -251,8 +282,40 @@ def init_session_state():
         st.session_state.query_history = []
     if "last_result" not in st.session_state:
         st.session_state.last_result = None
-    if "selected_query" not in st.session_state:
-        st.session_state.selected_query = ""
+    if "query_text" not in st.session_state:
+        st.session_state.query_text = ""
+
+
+def use_example_query(query: str):
+    """Button callback: put an example query into the query box."""
+    st.session_state.query_text = query
+
+
+def clear_query():
+    """Button callback: clear the query box and the last result."""
+    st.session_state.query_text = ""
+    st.session_state.last_result = None
+
+
+@st.cache_data(show_spinner=False)
+def get_filter_options() -> dict[str, list[str]]:
+    """
+    Filter choices taken from the data itself, so the sidebar never offers
+    an agency or place that no document carries.
+    """
+    docs = load_all_documents()
+    agencies = sorted({d.metadata.get("agency", "") for d in docs} - {"", "Unknown"})
+    places: set[str] = set()
+    for d in docs:
+        meta = d.metadata
+        if meta.get("source_type") == "incident_report":
+            places.add(meta.get("location", ""))
+        elif meta.get("source_type") == "traffic_status":
+            places.update(meta.get("location", "").split(" - "))
+    return {
+        "agencies": agencies,
+        "places": sorted(p for p in places if p and p != "Unknown"),
+    }
 
 
 @st.cache_resource(show_spinner=False)
@@ -282,13 +345,17 @@ def load_rag_system():
     with st.spinner("🗄️ Building vector index (first run may take 1-2 minutes)..."):
         vector_store = build_vector_store(chunks, embed_model)
 
-    with st.spinner("🤖 Loading language model (Qwen via Ollama)..."):
+    with st.spinner("🤖 Loading language model..."):
         llm = load_model()
 
     logger.info(
         f"RAG system ready: {len(documents)} docs, {len(chunks)} chunks."
     )
-    return vector_store, llm, len(documents), len(chunks)
+    # Count source records only; generated roll-up summaries are not records
+    record_count = sum(
+        d.metadata.get("source_type") != "operational_summary" for d in documents
+    )
+    return vector_store, llm, record_count, len(chunks)
 
 
 # ──────────────────────────────────────────────────────────
@@ -304,7 +371,7 @@ def render_sidebar():
 
         # System init button
         if not st.session_state.system_ready:
-            if st.button("⚡ INITIALISE SYSTEM", type="primary", use_container_width=True):
+            if st.button("⚡ INITIALISE SYSTEM", type="primary", width="stretch"):
                 try:
                     vs, llm, doc_count, chunk_count = load_rag_system()
                     st.session_state.vector_store = vs
@@ -326,16 +393,21 @@ def render_sidebar():
         st.markdown("**QUERY FILTERS**")
         st.caption("Restrict retrieval scope to relevant context")
 
-        location_filter = st.text_input(
+        options = get_filter_options()
+
+        location_filter = st.selectbox(
             "📍 Location",
-            placeholder="e.g., Dubbo, Windsor, Katoomba",
-            help="Filter retrieved documents by location/region name.",
+            options=options["places"],
+            index=None,
+            placeholder="All locations (or type a place)",
+            accept_new_options=True,
+            help="Restrict retrieval to documents whose location contains this name "
+                 "(e.g. 'Hunter' matches Newcastle, Hexham and Cessnock records).",
         )
 
         agency_filter = st.selectbox(
             "🏛️ Agency",
-            options=["(All agencies)", "NSW RFS", "NSW SES", "FRNSW", "NSW Police",
-                     "NSW Ambulance", "NSW Health", "Bureau of Meteorology"],
+            options=["(All agencies)"] + options["agencies"],
             help="Filter by responsible agency.",
         )
 
@@ -368,37 +440,28 @@ def render_sidebar():
 
         st.markdown("---")
         st.markdown("**EXAMPLE QUERIES**")
-        example_queries = [
-            "What operational risks exist near Dubbo?",
-            "Summarise flood response activity in NSW.",
-            "List closed roads affecting responders.",
-            "Provide agency deployment status.",
-            "What evacuation zones are currently active?",
-            "Identify emerging hazards in the Hunter Valley.",
-            "What weather conditions are affecting current incidents?",
-            "Which resources are running low or need resupply?",
-        ]
-
-        for q in example_queries:
-            if st.button(
+        for i, q in enumerate(EXAMPLE_QUERIES):
+            st.button(
                 q,
-                key=f"eg_{q[:20]}",
-                use_container_width=True,
+                key=f"example_{i}",
+                width="stretch",
                 help="Click to use this query",
-            ):
-                st.session_state.selected_query = q
+                on_click=use_example_query,
+                args=(q,),
+            )
 
         st.markdown("---")
         st.caption(
             "🔬 **Research Prototype v1.0**\n\n"
-            "Architecture: LangChain + ChromaDB + Qwen2.5\n"
-            "Embeddings: BGE-small-en-v1.5\n"
+            f"Architecture: LangChain + {VECTOR_STORE_TYPE.title()}DB\n\n"
+            f"LLM: {LLM_DISPLAY}\n\n"
+            f"Embeddings: {EMBEDDING_MODEL}\n\n"
             "Domain: Australian Emergency Management\n\n"
             "_For demonstration purposes only._"
         )
 
     return {
-        "location": location_filter if location_filter else None,
+        "location": location_filter.strip() if location_filter and location_filter.strip() else None,
         "agency": None if agency_filter == "(All agencies)" else agency_filter,
         "severity": None if severity_filter == "(All severities)" else severity_filter,
         "top_k": top_k,
@@ -423,6 +486,11 @@ def render_header():
     """, unsafe_allow_html=True)
 
 
+def _safe_markdown(text: str) -> str:
+    """Escape characters Streamlit markdown would misread ($ starts LaTeX)."""
+    return text.replace("$", "\\$")
+
+
 def render_results(result: dict, filters: dict):
     """Render the RAG pipeline results in the main content area."""
 
@@ -430,7 +498,11 @@ def render_results(result: dict, filters: dict):
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("⏱ Latency", f"{result['latency_seconds']}s")
     col2.metric("📄 Sources Retrieved", len(result["retrieved_docs"]))
-    col3.metric("🔍 Query Mode", result["prompt_type"].replace("_", " ").title())
+    col3.metric("🔍 Query Mode", {
+        "situational_awareness": "Situational",
+        "risk_prediction": "Risk",
+        "agency_deployment": "Deployment",
+    }.get(result["prompt_type"], result["prompt_type"]))
     col4.metric(
         "📍 Location Filter",
         filters.get("location") or "None",
@@ -441,16 +513,14 @@ def render_results(result: dict, filters: dict):
     # ── Generated Answer ───────────────────────────────────
     st.markdown("### 📡 OPERATIONAL RESPONSE")
 
-    st.markdown(
-        f'<div class="answer-box">{result["answer"].replace(chr(10), "<br>")}</div>',
-        unsafe_allow_html=True,
-    )
+    with st.container(border=True):
+        st.markdown(_safe_markdown(result["answer"]))
 
     # ── Citations ──────────────────────────────────────────
     if result["sources"]:
         st.markdown("**📚 Source Citations**")
         chips_html = " ".join(
-            f'<span class="source-chip">{src}</span>'
+            f'<span class="source-chip">{html.escape(src)}</span>'
             for src in result["sources"]
         )
         st.markdown(chips_html, unsafe_allow_html=True)
@@ -464,16 +534,17 @@ def render_results(result: dict, filters: dict):
     ):
         for idx, doc in enumerate(result["retrieved_docs"], start=1):
             meta = doc.metadata
-            severity = meta.get("severity", "unknown")
+            severity = str(meta.get("severity", "unknown"))
             severity_class = f"severity-{severity}" if severity in ["extreme", "high", "medium", "low"] else ""
 
             st.markdown(f"""
 **[{idx}] {meta.get('source_type', 'Document').replace('_', ' ').title()}**
-| ID: `{meta.get('incident_id', 'N/A')}` | Location: `{meta.get('location', 'Unknown')}` | Agency: `{meta.get('agency', 'Unknown')}` | <span class="{severity_class}">Severity: {severity.upper()}</span>
+| ID: `{meta.get('incident_id', 'N/A')}` | Location: `{meta.get('location', 'Unknown')}` | Agency: `{meta.get('agency', 'Unknown')}` | <span class="{severity_class}">Severity: {html.escape(severity.upper())}</span>
 """, unsafe_allow_html=True)
 
+            content = doc.page_content
             st.markdown(
-                f'<div class="context-card">{doc.page_content[:800]}{"..." if len(doc.page_content) > 800 else ""}</div>',
+                f'<div class="context-card">{html.escape(content[:800])}{"..." if len(content) > 800 else ""}</div>',
                 unsafe_allow_html=True,
             )
 
@@ -500,11 +571,9 @@ def main():
     # ── Query Input Area ───────────────────────────────────
     st.markdown("### 🔎 OPERATIONAL QUERY")
 
-    default_query = st.session_state.get("selected_query", "")
-
     query = st.text_area(
         "Enter your situational awareness query:",
-        value=default_query,
+        key="query_text",
         height=100,
         placeholder=(
             "Examples:\n"
@@ -513,12 +582,8 @@ def main():
             "• List closed roads affecting responders.\n"
             "• Identify emerging hazards in the Hunter Valley."
         ),
-        max_chars=500,
+        max_chars=MAX_QUERY_LENGTH,
     )
-
-    # Reset selected query after populating input
-    if st.session_state.selected_query:
-        st.session_state.selected_query = ""
 
     col_submit, col_clear = st.columns([1, 5])
 
@@ -526,14 +591,12 @@ def main():
         submit = st.button(
             "🚀 SUBMIT QUERY",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             disabled=not st.session_state.system_ready,
         )
 
     with col_clear:
-        if st.button("🗑 Clear", use_container_width=False):
-            st.session_state.last_result = None
-            st.rerun()
+        st.button("🗑 Clear", on_click=clear_query)
 
     # ── Warning if system not ready ────────────────────────
     if not st.session_state.system_ready:
@@ -547,37 +610,71 @@ def main():
             st.error("System not initialised. Click 'INITIALISE SYSTEM' in the sidebar first.")
             return
 
-        with st.spinner("🔍 Retrieving documents and generating response..."):
-            try:
-                result = run_rag_chain(
-                    query=query.strip(),
-                    vector_store=st.session_state.vector_store,
-                    llm=st.session_state.llm,
-                    location=filters.get("location"),
-                    agency=filters.get("agency"),
-                    severity=filters.get("severity"),
-                    top_k=filters.get("top_k", TOP_K_RESULTS),
-                    prompt_type=filters.get("prompt_type", "situational_awareness"),
+        progress = st.empty()
+        live_answer = st.empty()
+        live = {"answer": "", "reasoning_tokens": 0, "last_draw": 0.0, "t0": time.perf_counter()}
+
+        def on_event(kind: str, text: str):
+            """Show generation progress; redraw at most ~4 times a second."""
+            if kind == "status":
+                progress.info(f"🧠 {text}")
+                return
+            if kind == "reasoning":
+                live["reasoning_tokens"] += 1
+            else:
+                live["answer"] += text
+            now = time.perf_counter()
+            if now - live["last_draw"] < 0.25:
+                return
+            live["last_draw"] = now
+            elapsed = int(now - live["t0"])
+            if live["answer"].strip():
+                progress.info(f"✍️ Writing response… {elapsed}s")
+                live_answer.markdown(_safe_markdown(strip_reasoning(live["answer"])))
+            else:
+                progress.info(
+                    f"🧠 Model is reasoning over the retrieved documents… "
+                    f"{live['reasoning_tokens']} reasoning tokens · {elapsed}s"
                 )
 
-                st.session_state.last_result = result
+        progress.info("🔍 Retrieving relevant documents…")
+        try:
+            result = run_rag_chain(
+                query=query.strip(),
+                vector_store=st.session_state.vector_store,
+                llm=st.session_state.llm,
+                location=filters.get("location"),
+                agency=filters.get("agency"),
+                severity=filters.get("severity"),
+                top_k=filters.get("top_k", TOP_K_RESULTS),
+                prompt_type=filters.get("prompt_type", "situational_awareness"),
+                on_event=on_event,
+            )
 
-                # Add to query history
-                st.session_state.query_history.append({
-                    "time": time.strftime("%H:%M:%S"),
-                    "query": query.strip()[:60],
-                    "latency": result["latency_seconds"],
-                    "sources": len(result["retrieved_docs"]),
-                })
+            st.session_state.last_result = result
 
-                logger.info(
-                    f"Query completed: latency={result['latency_seconds']}s, "
-                    f"sources={len(result['retrieved_docs'])}"
-                )
+            # Add to query history
+            st.session_state.query_history.append({
+                "time": time.strftime("%H:%M:%S"),
+                "query": query.strip()[:60],
+                "latency": result["latency_seconds"],
+                "sources": len(result["retrieved_docs"]),
+            })
 
-            except Exception as e:
-                st.error(f"Query execution failed: {e}")
-                logger.error(f"Query error: {e}", exc_info=True)
+            logger.info(
+                f"Query completed: latency={result['latency_seconds']}s, "
+                f"sources={len(result['retrieved_docs'])}"
+            )
+
+        except Exception as e:
+            st.error(f"Query execution failed: {e}")
+            logger.error(f"Query error: {e}", exc_info=True)
+        finally:
+            progress.empty()
+            live_answer.empty()
+
+    elif submit:
+        st.warning("Enter a query first.")
 
     # ── Display Results ────────────────────────────────────
     if st.session_state.last_result:

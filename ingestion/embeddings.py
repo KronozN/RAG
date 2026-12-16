@@ -20,6 +20,8 @@ Research Note:
         - GPU acceleration via CUDA for high-volume ingestion at state EOC level
 """
 
+import hashlib
+import json
 from pathlib import Path
 
 from langchain_core.documents import Document
@@ -39,6 +41,33 @@ from config import (
 from utils.logging import get_logger
 
 logger = get_logger(__name__, log_file=LOG_FILE, level=LOG_LEVEL)
+
+FINGERPRINT_FILE = "index_fingerprint.txt"
+
+
+def _fingerprint(documents: list[Document]) -> str:
+    """
+    Hash of the chunk texts, their metadata and the embedding model.
+
+    Stored next to the persisted index: when the data, chunking settings or
+    embedding model change, the fingerprint no longer matches and the index
+    is rebuilt instead of silently serving stale vectors.
+    """
+    h = hashlib.sha256(EMBEDDING_MODEL.encode())
+    for doc in _sanitise_metadata(documents):
+        h.update(doc.page_content.encode())
+        h.update(json.dumps(doc.metadata, sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def _index_is_current(index_dir: Path, fingerprint: str) -> bool:
+    marker = index_dir / FINGERPRINT_FILE
+    return marker.exists() and marker.read_text().strip() == fingerprint
+
+
+def _write_fingerprint(index_dir: Path, fingerprint: str) -> None:
+    index_dir.mkdir(parents=True, exist_ok=True)
+    (index_dir / FINGERPRINT_FILE).write_text(fingerprint)
 
 
 def get_embedding_model() -> HuggingFaceEmbeddings:
@@ -104,8 +133,9 @@ def _build_chroma(
     """Build or reload a ChromaDB vector store."""
 
     persist_path = Path(CHROMA_PERSIST_DIR)
+    fingerprint = _fingerprint(documents)
 
-    if persist_path.exists() and not force_rebuild:
+    if persist_path.exists() and not force_rebuild and _index_is_current(persist_path, fingerprint):
         logger.info(f"Loading existing ChromaDB index from {CHROMA_PERSIST_DIR}")
         try:
             vector_store = Chroma(
@@ -114,10 +144,28 @@ def _build_chroma(
                 collection_name="responder_rag",
             )
             count = vector_store._collection.count()
-            logger.info(f"ChromaDB loaded: {count} vectors in index.")
-            return vector_store
+            if count == len(documents):
+                logger.info(f"ChromaDB loaded: {count} vectors in index.")
+                return vector_store
+            logger.warning(
+                f"ChromaDB holds {count} vectors but {len(documents)} chunks expected. Rebuilding."
+            )
         except Exception as e:
             logger.warning(f"Could not load existing ChromaDB: {e}. Rebuilding.")
+    elif persist_path.exists():
+        logger.info("Source data or settings changed since the index was built. Rebuilding.")
+
+    # Start from an empty collection: Chroma.from_documents() appends to an
+    # existing one, which would duplicate every chunk.
+    if persist_path.exists():
+        try:
+            Chroma(
+                persist_directory=CHROMA_PERSIST_DIR,
+                embedding_function=embedding_model,
+                collection_name="responder_rag",
+            ).delete_collection()
+        except Exception as e:
+            logger.warning(f"Could not clear old ChromaDB collection: {e}")
 
     logger.info(f"Building new ChromaDB index with {len(documents)} chunks...")
     try:
@@ -130,6 +178,7 @@ def _build_chroma(
             persist_directory=CHROMA_PERSIST_DIR,
             collection_name="responder_rag",
         )
+        _write_fingerprint(persist_path, fingerprint)
         logger.info("ChromaDB index built and persisted successfully.")
         return vector_store
 
@@ -146,8 +195,9 @@ def _build_faiss(
     """Build or reload a FAISS vector store."""
 
     faiss_path = Path(FAISS_INDEX_PATH)
+    fingerprint = _fingerprint(documents)
 
-    if faiss_path.exists() and not force_rebuild:
+    if faiss_path.exists() and not force_rebuild and _index_is_current(faiss_path, fingerprint):
         logger.info(f"Loading existing FAISS index from {FAISS_INDEX_PATH}")
         try:
             vector_store = FAISS.load_local(
@@ -165,6 +215,7 @@ def _build_faiss(
         sanitised_docs = _sanitise_metadata(documents)
         vector_store = FAISS.from_documents(sanitised_docs, embedding_model)
         vector_store.save_local(FAISS_INDEX_PATH)
+        _write_fingerprint(faiss_path, fingerprint)
         logger.info("FAISS index built and saved successfully.")
         return vector_store
 

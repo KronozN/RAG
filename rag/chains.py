@@ -17,9 +17,9 @@ Research Note:
     Latency considerations:
     - Embedding query: ~50ms (CPU)
     - Vector search: ~20ms (ChromaDB, 1K vectors)
-    - LLM generation: 2–15s (7B parameter model, CPU)
-    - Total: 3–17s typical — acceptable for non-real-time decision support
-    - For real-time streaming: consider async generation with chunked output
+    - LLM generation: seconds for instruct models; one to several minutes
+      for local thinking models, which reason before answering
+    - Output is streamed (on_event callback) so the UI shows live progress
 
     Future Extension:
         - Async chain execution for Streamlit streaming
@@ -29,7 +29,7 @@ Research Note:
 """
 
 import time
-from typing import Any
+from typing import Any, Callable
 
 from langchain_core.documents import Document
 from langchain_core.language_models import BaseLLM
@@ -37,6 +37,7 @@ from langchain_core.prompts import PromptTemplate
 
 from rag.retriever import retrieve, format_retrieved_context
 from rag.prompts import get_prompt
+from models.llm import strip_reasoning, stream_events
 from config import TOP_K_RESULTS, LOG_FILE, LOG_LEVEL
 from utils.logging import get_logger
 
@@ -52,6 +53,7 @@ def run_rag_chain(
     severity: str | None = None,
     top_k: int = TOP_K_RESULTS,
     prompt_type: str = "situational_awareness",
+    on_event: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     """
     Execute the full RAG pipeline: retrieve → format → generate.
@@ -65,6 +67,8 @@ def run_rag_chain(
         severity: Optional severity filter for retrieval.
         top_k: Number of documents to retrieve.
         prompt_type: Prompt template to use (see rag/prompts.py).
+        on_event: Optional callback receiving ("status" | "reasoning" | "answer",
+            text) pieces as the model works, for live progress in the UI.
 
     Returns:
         Dict containing:
@@ -91,13 +95,26 @@ def run_rag_chain(
 
     if not retrieved_docs:
         logger.warning("No documents retrieved. Returning no-context response.")
+        active = [
+            f"{name} = '{value}'"
+            for name, value in (("location", location), ("agency", agency), ("severity", severity))
+            if value
+        ]
+        if active:
+            message = (
+                "No documents match the selected filters ("
+                + ", ".join(active)
+                + "). Try removing or changing a filter."
+            )
+        else:
+            message = (
+                "No documents in the operational dataset are relevant to this query. "
+                "The system only answers from the indexed incident reports, weather "
+                "bulletins, traffic status and responder logs. Try rephrasing the "
+                "query around an incident, location, hazard or agency."
+            )
         return {
-            "answer": (
-                "No relevant documents were retrieved for this query. "
-                "This may indicate the query scope exceeds the current indexed dataset, "
-                "or metadata filters are too restrictive. "
-                "Please try broadening the search or removing agency/location filters."
-            ),
+            "answer": message,
             "sources": [],
             "retrieved_docs": [],
             "context": "",
@@ -123,13 +140,28 @@ def run_rag_chain(
     # ── STEP 4: LLM Generation ────────────────────────────
     try:
         logger.info("Sending prompt to LLM for generation...")
-        raw_response = llm.invoke(filled_prompt)
+        if on_event:
+            # Prompt processing can take tens of seconds before the first token
+            on_event("status", f"Model is reading {len(retrieved_docs)} retrieved documents…")
+        answer_parts: list[str] = []
+        reasoned = False
+        for kind, text in stream_events(llm, filled_prompt):
+            if kind == "answer":
+                answer_parts.append(text)
+            else:
+                reasoned = True
+            if on_event:
+                on_event(kind, text)
 
-        # Handle both string and AIMessage responses
-        if hasattr(raw_response, "content"):
-            answer = raw_response.content
-        else:
-            answer = str(raw_response)
+        # Thinking models (Qwen3 etc.) may also put reasoning inline
+        answer = strip_reasoning("".join(answer_parts))
+        if not answer:
+            answer = (
+                "[The model used its whole token budget reasoning and produced no answer. "
+                "Increase LLM_MAX_TOKENS in .env or retry the query.]"
+                if reasoned
+                else "[The language model returned an empty response. Please retry the query.]"
+            )
 
     except Exception as e:
         logger.error(f"LLM generation failed: {e}")

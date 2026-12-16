@@ -14,16 +14,31 @@ Research Note:
 
 import json
 import csv
-import re
 from pathlib import Path
 from typing import Any
 
 from langchain_core.documents import Document
 
 from utils.logging import get_logger
+from ingestion.summaries import build_operational_summaries
 from config import DATA_SOURCES, LOG_FILE, LOG_LEVEL
 
 logger = get_logger(__name__, log_file=LOG_FILE, level=LOG_LEVEL)
+
+# All sources share one severity scale (extreme / high / medium / low) so the
+# UI severity filter means the same thing for every document type.
+SEVERITY_LEVELS = ("extreme", "high", "medium", "low")
+
+# A full road closure is high operational impact, a partial one medium.
+TRAFFIC_SEVERITY = {"closed": "high", "partial": "medium", "open": "low"}
+
+
+def _join_location(primary: str | None, secondary: str | None) -> str:
+    """Combine a specific place and its wider region, e.g. 'Hunter - Hexham'."""
+    parts = [p.strip() for p in (primary, secondary) if p and p.strip()]
+    if len(parts) == 2 and parts[1].lower() in parts[0].lower():
+        parts = parts[:1]
+    return " - ".join(parts) or "Unknown"
 
 
 # ──────────────────────────────────────────────────────────
@@ -194,10 +209,12 @@ def load_responder_logs(file_path: Path) -> list[Document]:
             metadata = {
                 "incident_id": record.get("incident_id", "N/A"),
                 "source_type": "responder_log",
-                "location": record.get("location", "Unknown"),
+                "location": _join_location(record.get("location"), record.get("region")),
                 "state": record.get("state", "NSW"),
                 "agency": record.get("agency", "Unknown"),
-                "severity": "operational",
+                # Placeholder; replaced with the linked incident's severity in
+                # load_all_documents() so severity filters cover field logs too.
+                "severity": "unknown",
                 "timestamp": record.get("timestamp", ""),
                 "unit_id": record.get("unit_id", "N/A"),
                 "deployment_status": record.get("deployment_status", "unknown"),
@@ -254,10 +271,13 @@ def load_traffic_status(file_path: Path) -> list[Document]:
                 metadata = {
                     "incident_id": row.get("incident_id", "N/A"),
                     "source_type": "traffic_status",
-                    "location": row.get("region", "Unknown"),
+                    "location": _join_location(row.get("region"), row.get("affected_region")),
                     "state": row.get("state", "NSW"),
                     "agency": "Transport for NSW",
-                    "severity": row.get("closure_status", "open"),
+                    "severity": TRAFFIC_SEVERITY.get(
+                        (row.get("closure_status") or "").strip().lower(), "low"
+                    ),
+                    "closure_status": row.get("closure_status", "unknown"),
                     "timestamp": row.get("timestamp", ""),
                     "road_name": row.get("road_name", "Unknown"),
                     "source_file": str(file_path.name),
@@ -321,5 +341,32 @@ def load_all_documents() -> list[Document]:
             docs = loader_fn(file_path)
             all_documents.extend(docs)
 
+    _inherit_incident_severity(all_documents)
+
+    # Cross-incident roll-ups for list-everything questions (see summaries.py)
+    try:
+        summaries = build_operational_summaries()
+        all_documents.extend(summaries)
+        logger.info(f"Generated {len(summaries)} operational summary documents.")
+    except Exception as e:
+        logger.error(f"Could not generate operational summaries: {e}")
+
     logger.info(f"Total documents loaded across all sources: {len(all_documents)}")
     return all_documents
+
+
+def _inherit_incident_severity(documents: list[Document]) -> None:
+    """
+    Give each responder log the severity of the incident it reports on, so a
+    severity filter returns the field logs for those incidents as well.
+    """
+    incident_severity = {
+        d.metadata["incident_id"]: d.metadata.get("severity", "unknown")
+        for d in documents
+        if d.metadata.get("source_type") == "incident_report"
+    }
+    for d in documents:
+        if d.metadata.get("source_type") == "responder_log":
+            d.metadata["severity"] = incident_severity.get(
+                d.metadata.get("incident_id"), "unknown"
+            )

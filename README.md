@@ -8,7 +8,7 @@
 
 This prototype demonstrates a **Retrieval-Augmented Generation (RAG)** pipeline designed to support Australian first responders with real-time situational awareness during emergency operations.
 
-The system answers operational questions from incident commanders, field responders, and emergency coordinators by retrieving relevant documents (incident reports, weather bulletins, traffic data, responder logs) and generating grounded, cited responses using a local Qwen language model.
+The system answers operational questions from incident commanders, field responders, and emergency coordinators by retrieving relevant documents (incident reports, weather bulletins, traffic data, responder logs) and generating grounded, cited responses using a local Qwen language model served by LM Studio or Ollama (no cloud API).
 
 ### Intended Users
 - NSW RFS Incident Commanders
@@ -47,9 +47,9 @@ The system answers operational questions from incident commanders, field respond
 │  RETRIEVER     │  │   PROMPTS       │  │     LLM             │
 │  (retriever.py)│  │   (prompts.py)  │  │     (llm.py)        │
 │                │  │                 │  │                     │
-│  Similarity    │  │  Situational    │  │  Ollama / HF        │
-│  Search +      │  │  Awareness      │  │  Qwen2.5-Instruct   │
-│  Metadata      │  │  Risk Analysis  │  │  7B parameter       │
+│  Similarity    │  │  Situational    │  │  LM Studio /        │
+│  Search + MMR  │  │  Awareness      │  │  Ollama / HF        │
+│  + Metadata    │  │  Risk Analysis  │  │  Qwen3 / Qwen2.5    │
 │  Filtering     │  │  Agency Summary │  │                     │
 └────────┬───────┘  └─────────────────┘  └─────────────────────┘
          │
@@ -82,14 +82,16 @@ The system answers operational questions from incident commanders, field respond
 | `config.py` | Centralised configuration from `.env` |
 | `ingestion/loader.py` | Load JSON/CSV data into LangChain Documents |
 | `ingestion/chunking.py` | Recursive chunking with metadata preservation |
+| `ingestion/summaries.py` | Generated cross-incident roll-ups (evacuations, road closures, status board, deployments) for list-type questions |
 | `ingestion/embeddings.py` | BGE embedding generation and vector store management |
 | `rag/retriever.py` | Similarity search with metadata filtering |
 | `rag/prompts.py` | Grounded prompt templates (3 modes) |
 | `rag/chains.py` | End-to-end RAG pipeline execution |
-| `models/llm.py` | LLM abstraction (Ollama / HuggingFace) |
+| `models/llm.py` | LLM abstraction (LM Studio / Ollama / HuggingFace), streaming, reasoning removal |
 | `multimodal/image_stub.py` | Placeholder for drone/satellite image integration |
 | `multimodal/audio_stub.py` | Placeholder for radio/dispatch audio transcription |
 | `utils/logging.py` | Structured logging with file and console output |
+| `tests/` | Automated test suite (pytest) |
 
 ---
 
@@ -98,7 +100,7 @@ The system answers operational questions from incident commanders, field respond
 ### Prerequisites
 
 - Python 3.11 or higher
-- [Ollama](https://ollama.ai) installed and running (for LLM inference)
+- A local LLM server: [LM Studio](https://lmstudio.ai) (recommended) or [Ollama](https://ollama.ai)
 - Git
 
 ### Step 1: Clone and install dependencies
@@ -120,10 +122,29 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# Edit .env if needed — defaults should work for Ollama setup
+# Set LLM_PROVIDER to lmstudio or ollama (see Step 3)
 ```
 
-### Step 3: Pull the Qwen model via Ollama
+### Step 3: Start a local model
+
+**Option A — LM Studio (recommended)**
+
+1. In LM Studio, download a Qwen model, e.g. `qwen/qwen3-4b-thinking-2507`
+   (or `qwen/qwen3-4b-instruct-2507` for much faster answers — see Limitations).
+2. Developer tab → **Start Server** (default `http://localhost:1234`).
+3. In `.env`:
+
+```bash
+LLM_PROVIDER=lmstudio
+LMSTUDIO_BASE_URL=http://localhost:1234/v1
+LMSTUDIO_MODEL=qwen/qwen3-4b-thinking-2507
+LLM_MAX_TOKENS=4096   # thinking models reason before answering; 1024 is too small
+```
+
+Thinking models' reasoning is shown as live progress in the UI and removed
+from the final answer.
+
+**Option B — Ollama**
 
 ```bash
 # Install Ollama (macOS/Linux)
@@ -142,10 +163,21 @@ ollama pull qwen2.5:7b-instruct
 ### Step 4: Run the application
 
 ```bash
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 Open your browser to `http://localhost:8501`
+
+### Step 5: Run the tests (optional)
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+The suite (≈45 tests, ~15 s) covers data loading, metadata, retrieval and
+filters, prompt modes, reasoning removal, and the Streamlit UI flow. It uses
+a stand-in LLM and a temporary index, so no model server is needed.
 
 ---
 
@@ -158,13 +190,13 @@ Open your browser to `http://localhost:8501`
 3. The system will:
    - Load ~50+ synthetic emergency documents
    - Generate and cache vector embeddings (first run: 1-2 minutes)
-   - Connect to the local Ollama LLM
+   - Connect to the configured local LLM (LM Studio / Ollama)
 4. System status changes to **✅ SYSTEM ONLINE**
 
 ### Querying the System
 
 1. Type a query in the text area (or click an example query)
-2. Optionally set filters: Location, Agency, Severity
+2. Optionally set filters: Location (pick or type a place — "Hunter" matches all Hunter region records), Agency, Severity
 3. Select query mode (Situational Awareness / Risk Prediction / Agency Deployment)
 4. Click **SUBMIT QUERY**
 
@@ -294,7 +326,9 @@ Shi, W., Min, S., Yasunaga, M., Seo, M., James, R., Lewis, M., Zettlemoyer, L., 
 2. **No real-time updates**: The vector index is static. Production systems require streaming ingestion pipelines.
 3. **LLM can still hallucinate**: Despite grounding constraints, Qwen may occasionally blend retrieved facts with parametric memory. Always verify critical information with official sources.
 4. **No security layer**: The prototype has no authentication, encryption, or access control. Production deployment requires agency-grade security hardening.
-5. **CPU inference latency**: LLM generation on CPU may take 5-30 seconds. Production deployment should use GPU-equipped inference servers.
+5. **Inference latency**: a local *thinking* model (e.g. Qwen3-4B-Thinking) reasons before answering; on a laptop this takes roughly 1–10+ minutes per query. Progress is shown live. For demos, an instruct model (e.g. `qwen/qwen3-4b-instruct-2507`) answers in seconds. Production deployment should use GPU-equipped inference servers.
+6. **Relevance gate**: queries unrelated to the indexed data (below `SIMILARITY_THRESHOLD`) return a "no relevant documents" message instead of an answer — by design, to avoid ungrounded output.
+7. **List-type questions** ("all active evacuation zones", "closed roads") are answered from generated roll-up summaries covering every incident. Questions that combine a list with a filter (e.g. location) use the individual records, so very broad filtered lists may still be partial — increase *Documents to Retrieve* for those.
 
 ---
 
@@ -332,7 +366,7 @@ ragproject/
 │
 ├── models/
 │   ├── __init__.py
-│   └── llm.py                  # LLM abstraction (Ollama / HuggingFace)
+│   └── llm.py                  # LLM abstraction (LM Studio / Ollama / HuggingFace)
 │
 ├── multimodal/
 │   ├── __init__.py
@@ -343,8 +377,11 @@ ragproject/
 │   ├── __init__.py
 │   └── logging.py              # Structured logging
 │
+├── tests/                      # pytest suite (no LLM server needed)
+├── .streamlit/config.toml      # UI theme
+│
 ├── vector_store/               # Auto-created on first run
-│   └── chroma_db/              # Persisted ChromaDB index
+│   └── chroma_db/              # Persisted ChromaDB index (rebuilt automatically when data changes)
 └── logs/
     └── rag_system.log          # System log file
 ```
@@ -361,4 +398,4 @@ This is a research prototype. Issues and pull requests welcome for:
 
 ---
 
-*Developed for AI + Emergency Management research. Prototype v1.0 — May 2025.*
+*Developed for AI + Emergency Management research. Prototype v1.0.*

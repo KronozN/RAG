@@ -1,0 +1,11 @@
+# Dark theme matching the custom CSS in app.py. Without it Streamlit's light
+# theme renders dark text on the app's dark background (query box, metrics).
+[theme]
+base = "dark"
+primaryColor = "#e63946"
+backgroundColor = "#0d1117"
+secondaryBackgroundColor = "#161b22"
+textColor = "#e6edf3"
+
+[browser]
+gatherUsageStats = false
