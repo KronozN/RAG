@@ -100,7 +100,7 @@ for d in retrieve('List closed roads affecting responders.', vs):
 .venv/bin/python -m pytest -p no:cacheprovider
 ```
 
-46 tests, about 15 s. They need no LLM server (a fake LLM and a temporary
+55 tests, about 15 s. They need no LLM server (a fake LLM and a temporary
 Chroma index), and they include a headless `streamlit.testing` run of the UI flow.
 
 ## Gotchas
@@ -132,6 +132,10 @@ Chroma index), and they include a headless `streamlit.testing` run of the UI flo
 
 ## Troubleshooting
 
+- **`ModuleNotFoundError: No module named 'playwright'`** on `query` or `shot`
+  (`start` still succeeds): the driver tooling isn't in the venv. Run the two
+  driver-only install commands under Prerequisites, then re-run. The
+  server from `start` keeps running, so there's no need to restart it.
 - **`initialisation failed: … Could not connect to LM Studio`**: the LM Studio
   server isn't started. Start it (Developer tab), check it with the `curl` above,
   then re-run `query`. `/tmp/rag-shots/<shot>-init-failed.png` shows the error.
